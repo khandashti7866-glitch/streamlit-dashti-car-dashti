@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Simple 3D Car Game (Three.js)</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <style>
+    html,body { margin:0; height:100%; overflow:hidden; background:#111; }
+    #ui {
+      position: absolute; left: 12px; top: 12px; color: #fff; font-family: Arial, sans-serif;
+      z-index: 5; user-select:none;
+    }
+    #speed { font-size: 18px; margin-bottom: 8px; }
+    #instructions { font-size:12px; color:#ddd; opacity:0.9; max-width:320px; }
+    #buttons { margin-top:8px; }
+    button { background:#1e1e1e; color:#fff; border:1px solid #444; padding:6px 10px; cursor:pointer; }
+    button:hover { background:#2b2b2b; }
+    canvas { display:block; }
+    #message { position:absolute; right:12px; top:12px; color:#ffb3b3; font-family:monospace; z-index:5; }
+  </style>
+</head>
+<body>
+  <div id="ui">
+    <div id="speed">Speed: 0 km/h</div>
+    <div id="instructions">
+      Controls: W / S = accelerate / brake, A / D = steer, R = reset. <br>
+      Goal: Drive and avoid boxes. Collisions slow you down.
+    </div>
+    <div id="buttons">
+      <button id="resetBtn">Reset</button>
+      <button id="toggleLights">Toggle Lights</button>
+    </div>
+  </div>
+  <div id="message"></div>
+
+  <!-- Three.js from CDN -->
+  <script src="https://unpkg.com/three@0.160.0/build/three.min.js"></script>
+  <script src="https://unpkg.com/three@0.160.0/examples/js/controls/OrbitControls.js"></script>
+
+  <script>
+  // ---- Basic setup ----
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x87ceeb); // sky color
+
+  const camera = new THREE.PerspectiveCamera(60, innerWidth/innerHeight, 0.1, 2000);
+  camera.position.set(0, 6, -12);
+
+  const renderer = new THREE.WebGLRenderer({antialias:true});
+  renderer.setSize(innerWidth, innerHeight);
+  renderer.shadowMap.enabled = true;
+  document.body.appendChild(renderer.domElement);
+
+  window.addEventListener('resize', () => {
+    camera.aspect = innerWidth/innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(innerWidth, innerHeight);
+  });
+
+  // ---- Lighting ----
+  const hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 0.8);
+  hemi.position.set(0, 200, 0);
+  scene.add(hemi);
+
+  const sun = new THREE.DirectionalLight(0xffffff, 0.8);
+  sun.position.set(50, 100, -50);
+  sun.castShadow = true;
+  sun.shadow.mapSize.width = 1024;
+  sun.shadow.mapSize.height = 1024;
+  sun.shadow.camera.near = 0.5;
+  sun.shadow.camera.far = 500;
+  sun.shadow.camera.left = -200;
+  sun.shadow.camera.right = 200;
+  sun.shadow.camera.top = 200;
+  sun.shadow.camera.bottom = -200;
+  scene.add(sun);
+
+  // ---- Ground ----
+  const groundGeo = new THREE.PlaneGeometry(1000, 1000);
+  const groundMat = new THREE.MeshStandardMaterial({color:0x2e7d32});
+  const ground = new THREE.Mesh(groundGeo, groundMat);
+  ground.rotation.x = -Math.PI/2;
+  ground.receiveShadow = true;
+  scene.add(ground);
+
+  // add road stripe
+  const roadGeo = new THREE.PlaneGeometry(200, 20);
+  const roadMat = new THREE.MeshStandardMaterial({color:0x222222});
+  const road = new THREE.Mesh(roadGeo, roadMat);
+  road.rotation.x = -Math.PI/2;
+  road.position.z = 100;
+  road.scale.set(1,1,1);
+  scene.add(road);
+
+  // ---- Simple car (box) ----
+  const car = new THREE.Group();
+  const chassisGeo = new THREE.BoxGeometry(1.8, 0.5, 3.6);
+  const chassisMat = new THREE.MeshStandardMaterial({color: 0xff0000});
+  const chassis = new THREE.Mesh(chassisGeo, chassisMat);
+  chassis.castShadow = true;
+  chassis.position.y = 0.6;
+  car.add(chassis);
+
+  // cabin
+  const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.4, 1.4), new THREE.MeshStandardMaterial({color:0x333333}));
+  cabin.position.set(0, 0.85, -0.1);
+  cabin.castShadow = true;
+  car.add(cabin);
+
+  // wheels (visual)
+  const wheelGeo = new THREE.CylinderGeometry(0.35, 0.35, 0.2, 16);
+  const wheelMat = new THREE.MeshStandardMaterial({color:0x111111});
+  function makeWheel(x, y, z) {
+    const w = new THREE.Mesh(wheelGeo, wheelMat);
+    w.rotation.z = Math.PI/2;
+    w.position.set(x, y, z);
+    w.castShadow = true;
+    car.add(w);
+    return w;
+  }
+  makeWheel(-0.9, 0.3, 1.4);
+  makeWheel(0.9, 0.3, 1.4);
+  makeWheel(-0.9, 0.3, -1.4);
+  makeWheel(0.9, 0.3, -1.4);
+
+  car.position.set(0, 0, -20);
+  scene.add(car);
+
+  // ---- Camera follow group for smoothing ----
+  const camPivot = new THREE.Object3D();
+  scene.add(camPivot);
+  camPivot.add(camera);
+
+  // ---- Create obstacles ----
+  const obstacles = [];
+  const boxGeo = new THREE.BoxGeometry(2,2,2);
+  for (let i=0;i<60;i++){
+    const x = (Math.random()-0.5)*60;
+    const z = Math.random()*400 - 50; // ahead
+    const box = new THREE.Mesh(boxGeo, new THREE.MeshStandardMaterial({color:0x8d6e63}));
+    box.position.set(x,1,z);
+    box.castShadow = true;
+    box.receiveShadow = true;
+    scene.add(box);
+    obstacles.push(box);
+  }
+
+  // ---- HUD elements ----
+  const speedEl = document.getElementById('speed');
+  const messageEl = document.getElementById('message');
+  const resetBtn = document.getElementById('resetBtn');
+  const toggleLightsBtn = document.getElementById('toggleLights');
+
+  resetBtn.onclick = () => resetCar();
+  toggleLightsBtn.onclick = () => {
+    sun.visible = !sun.visible;
+    hemi.visible = !hemi.visible;
+  };
+
+  // ---- Gameplay physics variables (simple) ----
+  let velocity = new THREE.Vector3(0,0,0); // world space velocity
+  let forwardSpeed = 0; // scalar approx along car local forward
+  let heading = 0; // degrees yaw
+  const maxForward = 60; // km/h
+  const maxSpeed = 28; // m/s roughly 100 km/h
+  const accel = 20.0; // m/s^2
+  const brakeDecel = 40.0;
+  const reverseMax = 6.0; // m/s
+  const steerAngle = 65; // degrees at low speed
+  let steerInput = 0; // -1..1
+  let throttleInput = 0; // 0..1
+  let brakeInput = 0; // 0..1
+
+  // keyboard
+  const keys = {};
+  window.addEventListener('keydown', e => keys[e.key.toLowerCase()] = true);
+  window.addEventListener('keyup', e => keys[e.key.toLowerCase()] = false);
+
+  function resetCar(){
+    car.position.set(0,0,-20);
+    car.rotation.set(0,0,0);
+    velocity.set(0,0,0);
+    forwardSpeed = 0;
+    heading = 0;
+    messageEl.innerText = '';
+  }
+
+  resetCar();
+
+  // simple AABB collision helper
+  function intersectsAABB(aMin, aMax, bMin, bMax){
+    return (aMin.x <= bMax.x && aMax.x >= bMin.x) &&
+           (aMin.y <= bMax.y && aMax.y >= bMin.y) &&
+           (aMin.z <= bMax.z && aMax.z >= bMin.z);
+  }
+
+  // compute AABB of an object in world space (approx using bounding box)
+  const box = new THREE.Box3();
+  function worldAABB(obj){
+    box.setFromObject(obj);
+    return box;
+  }
+
+  // ---- Animation loop ----
+  let last = performance.now();
+
+  function animate(now){
+    const dt = Math.min(0.05, (now - last)/1000); // clamp dt
+    last = now;
+
+    // inputs
+    throttleInput = (keys['w'] || keys['arrowup']) ? 1 : 0;
+    const reverseKey = keys['s'] || keys['arrowdown'];
+    steerInput = 0;
+    if (keys['a'] || keys['arrowleft']) steerInput = -1;
+    if (keys['d'] || keys['arrowright']) steerInput = 1;
+    if (keys['r']) { resetCar(); keys['r'] = false; }
+
+    // acceleration/braking
+    if (throttleInput){
+      forwardSpeed += accel * dt;
+    } else if (reverseKey){
+      // braking then reverse
+      if (forwardSpeed > 0) {
+        forwardSpeed -= brakeDecel * dt;
+      } else {
+        forwardSpeed -= accel * dt * 0.8;
+      }
+    } else {
+      // natural drag
+      forwardSpeed -= 6.0 * dt * Math.sign(forwardSpeed);
+      // small threshold
+      if (Math.abs(forwardSpeed) < 0.05) forwardSpeed = 0;
+    }
+
+    // clamp speeds
+    forwardSpeed = Math.max(-reverseMax, Math.min(maxSpeed, forwardSpeed));
+
+    // steering: more effective at low speeds
+    const speedFactor = Math.max(0.15, 1 - Math.abs(forwardSpeed) / maxSpeed);
+    const yawChange = steerInput * steerAngle * speedFactor * dt;
+    heading += yawChange * (forwardSpeed >= 0 ? 1 : -1);
+    car.rotation.y = THREE.MathUtils.degToRad(heading);
+
+    // update velocity from heading + forwardSpeed
+    const rad = THREE.MathUtils.degToRad(heading);
+    velocity.x = Math.sin(rad) * forwardSpeed;
+    velocity.z = Math.cos(rad) * forwardSpeed;
+
+    // move car
+    car.position.x += velocity.x * dt;
+    car.position.z += velocity.z * dt;
+
+    // update camera pivot smoothly to car position
+    const camTarget = new THREE.Vector3(car.position.x, car.position.y + 2.4, car.position.z);
+    camPivot.position.lerp(camTarget, 1 - Math.pow(0.001, dt)); // smoothing
+
+    // position camera relative to car's heading with offset
+    const behind = new THREE.Vector3(0, 2.8, -9);
+    behind.applyAxisAngle(new THREE.Vector3(0,1,0), THREE.MathUtils.degToRad(heading));
+    camera.position.copy(camPivot.position.clone().add(behind));
+    camera.lookAt(camPivot.position);
+
+    // collisions with obstacles (AABB)
+    const carAABB = worldAABB(car);
+    for (const o of obstacles){
+      const oAABB = worldAABB(o);
+      if (intersectsAABB(carAABB.min, carAABB.max, oAABB.min, oAABB.max)){
+        // simple collision response: push car back along reverse vector and reduce speed
+        const push = new THREE.Vector3(-velocity.x, 0, -velocity.z).normalize().multiplyScalar(0.6);
+        car.position.add(push);
+        forwardSpeed *= -0.25; // bounce and lose speed
+        messageEl.innerText = 'Crash! Slowdown applied.';
+        break;
+      } else {
+        messageEl.innerText = '';
+      }
+    }
+
+    // keep car above ground (small Y corrections)
+    car.position.y = 0;
+
+    // HUD update
+    const kmh = Math.round(Math.abs(forwardSpeed) * 3.6);
+    speedEl.innerText = 'Speed: ' + kmh + ' km/h';
+
+    // rotate wheels visually (if present)
+    // (we used grouped meshes; rotate child cylinders)
+    car.children.forEach(c => {
+      if (c.geometry && c.geometry.type === "CylinderGeometry"){
+        c.rotation.x += forwardSpeed * dt * 2; // visual spin
+      }
+    });
+
+    renderer.render(scene, camera);
+    requestAnimationFrame(animate);
+  }
+
+  requestAnimationFrame(animate);
+
+  // ---- simple collision-check test area to avoid falling off ----
+  function clampToArea(){
+    const limit = 500;
+    car.position.x = Math.max(-limit, Math.min(limit, car.position.x));
+    car.position.z = Math.max(-limit, Math.min(limit+200, car.position.z));
+  }
+  setInterval(clampToArea, 200);
+
+  </script>
+</body>
+</html>
